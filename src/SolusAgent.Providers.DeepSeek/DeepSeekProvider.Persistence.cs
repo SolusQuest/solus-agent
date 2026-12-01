@@ -30,7 +30,7 @@ public sealed partial class DeepSeekProvider
         if (!Scope.Matches(replay.Scope)) return false;
         // The last attempted origin may differ from the last accepted continuation, including across rounds.
         // The Host/runtime, which owns the complete inventory, must admit that historical lineage.
-        try { _ = DeepSeekReplay.Decode(replay); return true; }
+        try { _ = DeepSeekReplay.Decode(replay, options.MaximumReplayFrameBytes); return true; }
         catch (ProviderContractException) { return false; }
     }
 
@@ -39,7 +39,11 @@ public sealed partial class DeepSeekProvider
         using var stream = new MemoryStream();
         using (var writer = new BinaryWriter(stream, Encoding.UTF8, leaveOpen: true))
         {
-            writer.Write("deepseek-flash-thinking-high-context-v1");
+            var defaultReplay = options.MaximumReplayFrameBytes == DeepSeekOptions.DefaultReplayFrameBytes;
+            writer.Write(defaultReplay
+                ? "deepseek-flash-thinking-high-context-v1"
+                : "deepseek-flash-thinking-high-context-v2");
+            if (!defaultReplay) writer.Write(options.MaximumReplayFrameBytes);
             writer.Write(options.Endpoint.OriginalString);
             writer.Write(options.MaximumTokens);
             writer.Write(options.MaximumRequestBodyBytes);
