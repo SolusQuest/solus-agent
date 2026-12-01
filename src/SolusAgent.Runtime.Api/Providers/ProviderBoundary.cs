@@ -95,23 +95,75 @@ public enum ProviderLimitKind
     ResponseReplayFrameBytes,
 }
 
+/// <summary>Content-free origin of an invalid response, when established by the rejecting boundary.</summary>
+public enum ProviderResponseRejectionKind
+{
+    /// <summary>The rejecting boundary supplied no specific reason.</summary>
+    Unknown = 0,
+    /// <summary>The response ended with a body length different from its declaration.</summary>
+    BodyLength,
+    /// <summary>The response media type, charset or content encoding was unsupported.</summary>
+    MediaType,
+    /// <summary>The body was not a valid response JSON document.</summary>
+    BodySyntax,
+    /// <summary>The provider returned invalid or contradictory usage fields.</summary>
+    Usage,
+    /// <summary>The completion envelope failed structural validation.</summary>
+    Envelope,
+    /// <summary>The response model did not match the selected model exactly.</summary>
+    ModelIdentity,
+    /// <summary>The response choices failed structural validation.</summary>
+    Choices,
+    /// <summary>The provider reported the output length finish.</summary>
+    FinishLength,
+    /// <summary>The provider reported the content filter finish.</summary>
+    FinishContentFilter,
+    /// <summary>The provider reported the insufficient system resource finish.</summary>
+    FinishInsufficientSystemResource,
+    /// <summary>The provider reported the aborted finish.</summary>
+    FinishAborted,
+    /// <summary>The finish value was missing, malformed or unsupported.</summary>
+    FinishUnsupported,
+    /// <summary>The assistant message failed structural validation.</summary>
+    Message,
+    /// <summary>The response tool call records failed structural validation.</summary>
+    ToolCall,
+    /// <summary>The payload did not match the reported successful finish.</summary>
+    FinishPayloadMismatch,
+    /// <summary>The candidate failed the request-relative response admission cut.</summary>
+    ResponseAdmission,
+}
+
 /// <summary>Fixed rejection without the rejected value.</summary>
 public sealed class ProviderContractException : ArgumentException
 {
     /// <summary>Creates a content-free rejection.</summary>
     public ProviderContractException(ProviderError error) : this(error, ProviderLimitKind.Unknown) { }
     /// <summary>Creates a classified limit rejection without a rejected value or changed error category.</summary>
-    public ProviderContractException(ProviderError error, ProviderLimitKind limitKind) : base("The provider boundary rejected input.")
+    public ProviderContractException(ProviderError error, ProviderLimitKind limitKind)
+        : this(error, limitKind, ProviderResponseRejectionKind.Unknown) { }
+
+    /// <summary>Creates an invalid response exception with only a fixed rejection origin.</summary>
+    public ProviderContractException(ProviderResponseRejectionKind responseRejectionKind)
+        : this(ProviderError.InvalidResponse, ProviderLimitKind.Unknown, responseRejectionKind) { }
+
+    private ProviderContractException(ProviderError error, ProviderLimitKind limitKind,
+        ProviderResponseRejectionKind responseRejectionKind) : base("The provider boundary rejected input.")
     {
         if (!Enum.IsDefined(error) || error == ProviderError.None) throw new ArgumentOutOfRangeException(nameof(error));
         if (!Enum.IsDefined(limitKind) || (limitKind != ProviderLimitKind.Unknown && error != ProviderError.LimitExceeded))
             throw new ArgumentOutOfRangeException(nameof(limitKind));
-        Error = error; LimitKind = limitKind;
+        if (!Enum.IsDefined(responseRejectionKind) ||
+            (responseRejectionKind != ProviderResponseRejectionKind.Unknown && error != ProviderError.InvalidResponse))
+            throw new ArgumentOutOfRangeException(nameof(responseRejectionKind));
+        Error = error; LimitKind = limitKind; ResponseRejectionKind = responseRejectionKind;
     }
     /// <summary>Gets the closed classification.</summary>
     public ProviderError Error { get; }
     /// <summary>Gets an authored closed limit origin, or Unknown when it was not captured.</summary>
     public ProviderLimitKind LimitKind { get; }
+    /// <summary>Gets the closed invalid response origin, if established.</summary>
+    public ProviderResponseRejectionKind ResponseRejectionKind { get; }
 }
 
 internal static class ProviderBoundary

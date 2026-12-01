@@ -165,6 +165,13 @@ public sealed class RuntimeSettlement
     public RuntimeSettlement(RuntimeExposure exposure, UsageAttemptObservation observation, RuntimeStop stop,
         bool providerInvoked, ProviderOutcome? providerOutcome, ProviderError? providerError,
         RunAccountingSnapshot? accounting, ProviderLimitKind providerLimitKind)
+        : this(exposure, observation, stop, providerInvoked, providerOutcome, providerError,
+            accounting, providerLimitKind, ProviderResponseRejectionKind.Unknown) { }
+
+    /// <summary>Retains an associated, content-free invalid response origin on closure.</summary>
+    public RuntimeSettlement(RuntimeExposure exposure, UsageAttemptObservation observation, RuntimeStop stop,
+        bool providerInvoked, ProviderOutcome? providerOutcome, ProviderError? providerError,
+        RunAccountingSnapshot? accounting, ProviderLimitKind providerLimitKind, ProviderResponseRejectionKind responseRejectionKind)
     {
         Exposure = exposure ?? throw new ArgumentNullException(nameof(exposure));
         Observation = observation ?? throw new ArgumentNullException(nameof(observation));
@@ -187,7 +194,13 @@ public sealed class RuntimeSettlement
         if (!Enum.IsDefined(providerLimitKind) || (providerLimitKind != Providers.ProviderLimitKind.Unknown &&
             (!providerInvoked || providerError != Providers.ProviderError.LimitExceeded)))
             throw new ArgumentOutOfRangeException(nameof(providerLimitKind));
+        if (!Enum.IsDefined(responseRejectionKind) ||
+            (responseRejectionKind != ProviderResponseRejectionKind.Unknown &&
+                (!providerInvoked || providerOutcome != Providers.ProviderOutcome.Rejected ||
+                    providerError != Providers.ProviderError.InvalidResponse)))
+            throw new ArgumentOutOfRangeException(nameof(responseRejectionKind));
         Stop = stop; ProviderOutcome = providerOutcome; ProviderError = providerError; ProviderLimitKind = providerLimitKind;
+        ResponseRejectionKind = responseRejectionKind;
         ProviderInvoked = providerInvoked;
         var before = exposure.Accounting;
         var settledById = accounting?.Attempts.ToDictionary(entry => entry.PhysicalAttemptId);
@@ -214,6 +227,8 @@ public sealed class RuntimeSettlement
     public ProviderError? ProviderError { get; }
     /// <summary>Gets associated closed limit evidence, or Unknown when absent.</summary>
     public ProviderLimitKind ProviderLimitKind { get; }
+    /// <summary>Gets the associated invalid response origin, or Unknown when absent.</summary>
+    public ProviderResponseRejectionKind ResponseRejectionKind { get; }
     /// <summary>Gets the already settled Runtime ledger; delivery failure cannot roll back these facts.</summary>
     public RunAccountingSnapshot? Accounting { get; }
     /// <summary>Returns only the type name.</summary>

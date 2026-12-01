@@ -47,6 +47,33 @@ public sealed class SettlementAndCutTests
         Assert.Equal(expected, ordinary.ProviderLimitKind);
     }
 
+    [Theory]
+    [InlineData("length", ProviderResponseRejectionKind.FinishLength)]
+    [InlineData("insufficient_system_resource", ProviderResponseRejectionKind.FinishInsufficientSystemResource)]
+    [InlineData("synthetic-finish-canary", ProviderResponseRejectionKind.FinishUnsupported)]
+    public async Task ResponseRejectionSurvivesAssociatedSettlementWithKnownUsage(
+        string finish, ProviderResponseRejectionKind expected)
+    {
+        var hooks = new RuntimeHooks();
+        var tool = new EchoTool();
+        using var handler = FakeHandler.Reply(AdapterFixture.Response("synthetic-body-canary", finish: finish));
+        using var provider = AdapterFixture.Provider(handler);
+        var agent = RuntimeAgentFactory.Create(new(provider, [new(tool, new EchoCapability())], hooks),
+            IntegrationFixture.Options());
+        var result = await agent.ExecuteAsync(RuntimeFixture.Request());
+
+        Assert.Equal(1, handler.Sends);
+        Assert.Equal(0, tool.Invocations);
+        Assert.Equal(0, result.CompletedWorkUnits);
+        var settlement = Assert.Single(hooks.Settlements);
+        Assert.Equal(ProviderOutcome.Rejected, settlement.ProviderOutcome);
+        Assert.Equal(ProviderError.InvalidResponse, settlement.ProviderError);
+        Assert.Equal(expected, settlement.ResponseRejectionKind);
+        Assert.Equal(ProviderLimitKind.Unknown, settlement.ProviderLimitKind);
+        Assert.Equal(DispatchExposure.Dispatched, settlement.Observation.Exposure);
+        Assert.Equal(UsageCompleteness.Complete, settlement.Observation.Usage.Completeness);
+    }
+
     private static RuntimeToolRegistration[] Bindings(CounterTool counter, CounterCapability counterCapability,
         IFunctionTool transform, IToolCapability transformCapability) =>
         [new(counter, counterCapability), new(transform, transformCapability)];

@@ -10,11 +10,13 @@ internal static class DeepSeekResponseParser
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     internal static ProviderResponse Parse(byte[] bytes, HttpResponseMessage http, ProviderRequest request, ProviderObservation observation)
     {
+        var rejection = ProviderResponseRejectionKind.BodySyntax;
         try
         {
             _ = StrictUtf8.GetCharCount(bytes);
             using var document = JsonDocument.Parse(bytes, new JsonDocumentOptions { MaxDepth = 16 });
             var root = document.RootElement;
+            rejection = ProviderResponseRejectionKind.Usage;
             var measured = DeepSeekUsageReader.Read(root);
             observation.CaptureUsage(measured.Usage);
             // Even an error status can carry validated measurements, but never a successful payload.
@@ -24,28 +26,45 @@ internal static class DeepSeekResponseParser
                 catch (ProviderContractException) { throw new ProviderFailureException(); }
                 throw new ProviderFailureException(DeepSeekFailure.Status(http));
             }
+            rejection = ProviderResponseRejectionKind.MediaType;
             ValidateContent(http);
+            rejection = ProviderResponseRejectionKind.Usage;
             Require(measured.Valid);
+            rejection = ProviderResponseRejectionKind.Envelope;
             ValidateTree(root);
             Shape(root, "id", "object", "model", "choices", "usage", "created", "system_fingerprint");
             var id = Text(root.GetProperty("id"), 128, ProviderLimitKind.ResponseIdentifierBytes);
             Require(id.Length != 0 && !id.Any(char.IsControl));
             Require(Text(root.GetProperty("object")) == "chat.completion");
+            rejection = ProviderResponseRejectionKind.ModelIdentity;
             Require(Text(root.GetProperty("model")) == DeepSeekOptions.Model);
+            rejection = ProviderResponseRejectionKind.Envelope;
             if (root.TryGetProperty("created", out var created)) Require(created.TryGetInt64(out var time) && time >= 0);
             if (root.TryGetProperty("system_fingerprint", out var fingerprint) && fingerprint.ValueKind != JsonValueKind.Null) _ = Text(fingerprint, 128, ProviderLimitKind.ResponseIdentifierBytes);
+            rejection = ProviderResponseRejectionKind.Choices;
             var choices = root.GetProperty("choices");
             Require(choices.ValueKind == JsonValueKind.Array && choices.GetArrayLength() == 1);
             var choice = choices[0]; Shape(choice, "index", "message", "finish_reason", "logprobs");
             Require(choice.GetProperty("index").TryGetInt32(out var index) && index == 0);
             if (choice.TryGetProperty("logprobs", out var logs)) Require(logs.ValueKind == JsonValueKind.Null);
+            rejection = ProviderResponseRejectionKind.FinishUnsupported;
             var finish = Text(choice.GetProperty("finish_reason"));
-            // Normalize only the two successful wire finishes. Partial valid-looking data cannot bypass this cut.
-            Require(finish is "stop" or "tool_calls");
+            // Keep the successful wire finishes unchanged and retain only closed evidence on rejection.
+            if (finish is not ("stop" or "tool_calls"))
+                throw new ProviderContractException(finish switch
+                {
+                    "length" => ProviderResponseRejectionKind.FinishLength,
+                    "content_filter" => ProviderResponseRejectionKind.FinishContentFilter,
+                    "insufficient_system_resource" => ProviderResponseRejectionKind.FinishInsufficientSystemResource,
+                    "aborted" => ProviderResponseRejectionKind.FinishAborted,
+                    _ => rejection,
+                });
+            rejection = ProviderResponseRejectionKind.Message;
             var message = choice.GetProperty("message"); Shape(message, "role", "content", "reasoning_content", "tool_calls");
             Require(Text(message.GetProperty("role")) == "assistant");
             var content = message.GetProperty("content");
             string? text = content.ValueKind == JsonValueKind.Null ? null : Text(content);
+            rejection = ProviderResponseRejectionKind.ToolCall;
             List<ToolCall> calls = [];
             if (message.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind != JsonValueKind.Null)
             {
@@ -65,7 +84,9 @@ internal static class DeepSeekResponseParser
                         Text(function.GetProperty("arguments"), ToolLimits.PayloadBytes, ProviderLimitKind.ToolArgumentBytes)));
                 }
             }
+            rejection = ProviderResponseRejectionKind.FinishPayloadMismatch;
             Require(finish == "stop" ? text is { Length: > 0 } && calls.Count == 0 : calls.Count != 0);
+            rejection = ProviderResponseRejectionKind.Message;
             ProviderContinuation? continuation = null;
             var hasReasoning = message.TryGetProperty("reasoning_content", out var reasoning) && reasoning.ValueKind != JsonValueKind.Null;
             if (request.Tools.Count != 0) Require(hasReasoning, ProviderError.ContinuationMismatch);
@@ -74,12 +95,19 @@ internal static class DeepSeekResponseParser
                 var reasoningText = Text(reasoning, DeepSeekReplay.MaximumFrameBytes, ProviderLimitKind.ReasoningFrameBytes);
                 if (request.RequiredCapabilities.HasFlag(ProviderCapabilities.Continuation)) continuation = DeepSeekReplay.Encode(request, reasoningText);
             }
+            rejection = ProviderResponseRejectionKind.ResponseAdmission;
             return new(request.Scope, request.Attempt, finish == "stop" ? ProviderFinish.Final : ProviderFinish.ToolCalls, text, calls, continuation);
+        }
+        catch (ProviderContractException exception) when (http.StatusCode == System.Net.HttpStatusCode.OK &&
+            exception.Error == ProviderError.InvalidResponse &&
+            exception.ResponseRejectionKind == ProviderResponseRejectionKind.Unknown)
+        {
+            throw new ProviderContractException(rejection);
         }
         catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or DecoderFallbackException or EncoderFallbackException)
         {
             if (http.StatusCode != System.Net.HttpStatusCode.OK) throw new ProviderFailureException();
-            throw new ProviderContractException(ProviderError.InvalidResponse);
+            throw new ProviderContractException(rejection);
         }
     }
     private static void ValidateContent(HttpResponseMessage http)

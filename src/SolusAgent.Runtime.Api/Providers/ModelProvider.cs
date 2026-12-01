@@ -22,19 +22,34 @@ public sealed record ProviderDiagnostic(Guid ExecutionId, Guid LogicalCallId, Gu
     ProviderRetryKind? RetryKind = null, TimeSpan? RetryAfter = null)
 {
     /// <summary>Preserves the original positional constructor and Deconstruct signature.</summary>
-    [System.Text.Json.Serialization.JsonConstructor]
     public ProviderDiagnostic(Guid executionId, Guid logicalCallId, Guid physicalAttemptId, int attemptNumber,
         ProviderOutcome outcome, ProviderError error, DispatchExposure exposure, UsageCompleteness usageCompleteness,
         int acceptedToolCalls, ProviderRetryKind? retryKind, TimeSpan? retryAfter, ProviderLimitKind limitKind)
+        : this(executionId, logicalCallId, physicalAttemptId, attemptNumber, outcome, error, exposure, usageCompleteness,
+            acceptedToolCalls, retryKind, retryAfter, limitKind, ProviderResponseRejectionKind.Unknown) { }
+
+    /// <summary>Constructs ordinary diagnostics with an optional closed invalid response origin.</summary>
+    [System.Text.Json.Serialization.JsonConstructor]
+    public ProviderDiagnostic(Guid executionId, Guid logicalCallId, Guid physicalAttemptId, int attemptNumber,
+        ProviderOutcome outcome, ProviderError error, DispatchExposure exposure, UsageCompleteness usageCompleteness,
+        int acceptedToolCalls, ProviderRetryKind? retryKind, TimeSpan? retryAfter, ProviderLimitKind limitKind,
+        ProviderResponseRejectionKind responseRejectionKind)
         : this(executionId, logicalCallId, physicalAttemptId, attemptNumber, outcome, error, exposure, usageCompleteness,
             acceptedToolCalls, retryKind, retryAfter)
     {
         if (!Enum.IsDefined(limitKind) || (limitKind != ProviderLimitKind.Unknown && error != ProviderError.LimitExceeded))
             throw new ArgumentOutOfRangeException(nameof(limitKind));
+        if (!Enum.IsDefined(responseRejectionKind) ||
+            (responseRejectionKind != ProviderResponseRejectionKind.Unknown &&
+                (error != ProviderError.InvalidResponse || outcome != ProviderOutcome.Rejected)))
+            throw new ArgumentOutOfRangeException(nameof(responseRejectionKind));
         LimitKind = limitKind;
+        ResponseRejectionKind = responseRejectionKind;
     }
     /// <summary>Gets an authored closed limit kind, or Unknown when absent.</summary>
     public ProviderLimitKind LimitKind { get; }
+    /// <summary>Gets the closed invalid response origin, if established.</summary>
+    public ProviderResponseRejectionKind ResponseRejectionKind { get; }
 }
 
 /// <summary>Exchange result retaining usage independently of payload acceptance.</summary>
@@ -43,7 +58,8 @@ public sealed class ProviderExchangeResult
     internal ProviderExchangeResult(ProviderScope scope, ProviderOutcome outcome, ProviderError error, UsageAttemptObservation observation, ProviderResponse? response = null,
         ProviderRetry? retry = null) : this(scope, outcome, error, observation, response, retry, ProviderLimitKind.Unknown) { }
     internal ProviderExchangeResult(ProviderScope scope, ProviderOutcome outcome, ProviderError error,
-        UsageAttemptObservation observation, ProviderResponse? response, ProviderRetry? retry, ProviderLimitKind limitKind)
+        UsageAttemptObservation observation, ProviderResponse? response, ProviderRetry? retry, ProviderLimitKind limitKind,
+        ProviderResponseRejectionKind responseRejectionKind = ProviderResponseRejectionKind.Unknown)
     {
         ProviderBoundary.Require(Enum.IsDefined(outcome) && Enum.IsDefined(error)
             && (outcome == ProviderOutcome.Succeeded ? error == ProviderError.None && response is { Accepted: true }
@@ -54,7 +70,8 @@ public sealed class ProviderExchangeResult
         ProviderBoundary.Require(Enum.IsDefined(limitKind) && (limitKind == ProviderLimitKind.Unknown || error == ProviderError.LimitExceeded), ProviderError.InvalidResponse);
         Scope = scope; Outcome = outcome; Error = error; Observation = observation; Response = response; Retry = retry; LimitKind = limitKind;
         Diagnostic = new(observation.ExecutionId, observation.LogicalCallId, observation.PhysicalAttemptId, observation.AttemptNumber,
-            outcome, error, observation.Exposure, observation.Usage.Completeness, response?.Calls.Count ?? 0, retry?.Kind, retry?.RetryAfter, limitKind);
+            outcome, error, observation.Exposure, observation.Usage.Completeness, response?.Calls.Count ?? 0, retry?.Kind, retry?.RetryAfter, limitKind,
+            responseRejectionKind);
     }
     /// <summary>Gets restricted request provider/model association, including for payload-free failures.</summary>
     public ProviderScope Scope { get; }
@@ -64,6 +81,8 @@ public sealed class ProviderExchangeResult
     public ProviderError Error { get; }
     /// <summary>Gets an authored closed limit kind, or Unknown when absent.</summary>
     public ProviderLimitKind LimitKind { get; }
+    /// <summary>Gets the closed invalid response origin, if established.</summary>
+    public ProviderResponseRejectionKind ResponseRejectionKind => Diagnostic.ResponseRejectionKind;
     /// <summary>Gets captured usage/exposure even after later failure.</summary>
     public UsageAttemptObservation Observation { get; }
     /// <summary>Gets restricted accepted data only on success.</summary>
@@ -198,25 +217,46 @@ public abstract class ModelProvider : IModelProvider, IProviderRequestValidation
         var outcome = ProviderOutcome.Succeeded;
         var error = ProviderError.None;
         var limitKind = ProviderLimitKind.Unknown;
+        var responseRejectionKind = ProviderResponseRejectionKind.Unknown;
         ProviderRetry? retry = null;
         try { candidate = await ExchangeCoreAsync(request, capture, cancellationToken).ConfigureAwait(false); }
         catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested && exception.CancellationToken == cancellationToken)
         { outcome = ProviderOutcome.Cancelled; error = ProviderError.Cancelled; }
-        catch (ProviderContractException exception) { outcome = ProviderOutcome.Rejected; error = exception.Error; limitKind = exception.LimitKind; }
-        catch (ToolContractException) { outcome = ProviderOutcome.Rejected; error = ProviderError.InvalidResponse; }
+        catch (ProviderContractException exception)
+        {
+            outcome = ProviderOutcome.Rejected;
+            error = exception.Error;
+            limitKind = exception.LimitKind;
+            responseRejectionKind = exception.ResponseRejectionKind;
+        }
+        catch (ToolContractException)
+        {
+            outcome = ProviderOutcome.Rejected;
+            error = ProviderError.InvalidResponse;
+            responseRejectionKind = ProviderResponseRejectionKind.ToolCall;
+        }
         catch (ProviderFailureException exception)
         { outcome = ProviderOutcome.Failed; error = ProviderError.ProviderFailed; retry = exception.Retry; }
         catch (Exception exception) when (exception is not (OutOfMemoryException or StackOverflowException))
         { outcome = ProviderOutcome.Failed; error = ProviderError.ProviderFailed; }
         finally { observation = capture.Seal(); }
-        if (error != ProviderError.None) return new(request.Scope, outcome, error, observation, null, cancellationToken.IsCancellationRequested ? null : retry, limitKind);
+        if (error != ProviderError.None)
+            return new(request.Scope, outcome, error, observation, null, cancellationToken.IsCancellationRequested ? null : retry,
+                limitKind, responseRejectionKind);
         if (cancellationToken.IsCancellationRequested) return new(request.Scope, ProviderOutcome.Cancelled, ProviderError.Cancelled, observation);
         try
         {
             ProviderBoundary.Require(candidate is not null, ProviderError.InvalidResponse);
             candidate = candidate!.AdmitFor(request);
         }
-        catch (ProviderContractException exception) { return new(request.Scope, ProviderOutcome.Rejected, exception.Error, observation, null, null, exception.LimitKind); }
+        catch (ProviderContractException exception)
+        {
+            var rejection = exception.Error == ProviderError.InvalidResponse &&
+                exception.ResponseRejectionKind == ProviderResponseRejectionKind.Unknown
+                ? ProviderResponseRejectionKind.ResponseAdmission : exception.ResponseRejectionKind;
+            return new(request.Scope, ProviderOutcome.Rejected, exception.Error, observation, null, null,
+                exception.LimitKind, rejection);
+        }
         // This final check is the acceptance cut; later cancellation cannot rewrite this immutable result.
         if (cancellationToken.IsCancellationRequested) return new(request.Scope, ProviderOutcome.Cancelled, ProviderError.Cancelled, observation);
         return new(request.Scope, ProviderOutcome.Succeeded, ProviderError.None, observation, candidate);
