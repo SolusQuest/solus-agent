@@ -57,6 +57,30 @@ public sealed class PersistenceTests
     }
 
     [Fact]
+    public void SelectedFrameLimitIsBoundToSavedContextEvenForShortReplay()
+    {
+        using var handler1 = FakeHandler.Reply(AdapterFixture.Response());
+        using var handler2 = FakeHandler.Reply(AdapterFixture.Response());
+        using var handler3 = FakeHandler.Reply(AdapterFixture.Response());
+        using var original = AdapterFixture.Provider(handler1);
+        using var explicitDefault = new DeepSeekProvider(DeepSeekOptions.WithReplayLimit(AdapterFixture.Credential, 2048, maximumReplayFrameBytes: 8192), handler2);
+        using var wide = new DeepSeekProvider(DeepSeekOptions.WithReplayLimit(AdapterFixture.Credential, 2048, maximumReplayFrameBytes: 65536), handler3);
+        var binding = Binding();
+        var originalState = original.ExportContext(binding)!;
+        var wideState = wide.ExportContext(binding)!;
+        Assert.True(explicitDefault.AdmitContext(binding, originalState));
+        Assert.True(wide.AdmitContext(binding, wideState));
+        Assert.False(wide.AdmitContext(binding, originalState));
+        Assert.False(original.AdmitContext(binding, wideState));
+        var large = Binding(new string('r', 65535));
+        Assert.Null(original.ExportContext(large));
+        Assert.True(wide.AdmitContext(large, wide.ExportContext(large)!));
+        Assert.Null(wide.ExportContext(Binding(new string('r', 65536))));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DeepSeekOptions.WithReplayLimit(AdapterFixture.Credential, 8192, 65537));
+        Assert.Equal(0, handler1.Sends + handler2.Sends + handler3.Sends);
+    }
+
+    [Fact]
     public void EveryCommitmentByteAndMalformedGrammarRejectWithoutSending()
     {
         var handler = FakeHandler.Reply(AdapterFixture.Response()); using var provider = AdapterFixture.Provider(handler);

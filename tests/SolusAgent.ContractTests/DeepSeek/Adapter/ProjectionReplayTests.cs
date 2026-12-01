@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SolusAgent.Providers.DeepSeek;
 using SolusAgent.Runtime.Api.Providers;
 using SolusAgent.Tools.Api;
 using Xunit;
@@ -8,10 +9,14 @@ namespace SolusAgent.ContractTests.DeepSeek.Adapter;
 public sealed class ProjectionReplayTests
 {
     [Theory]
-    [InlineData(AdapterFixture.Replay)]
-    [InlineData("")]
-    public async Task AllAcceptedTurnsIncludingFinalAndEmptyReasoningReplayOnThirdRequest(string reasoning)
+    [InlineData(AdapterFixture.Replay, false)]
+    [InlineData("", false)]
+    [InlineData("", true)]
+    public async Task AllAcceptedTurnsIncludingFinalAndEmptyReasoningReplayOnThirdRequest(string reasoning, bool wide)
     {
+        // The 65,535 UTF-8 byte value leaves one byte for the replay version.
+        if (wide) reasoning = new string('é', 32767) + "a";
+        var bounds = wide ? new ProviderExchangeBounds(maximumContinuationBytes: 65536, maximumRequestBytes: 262144, maximumResponseBytes: 131072) : null;
         var firstTool = new EchoTool(); var secondTool = new EchoTool("second_echo");
         const string rawArguments = "{ \"text\" : \"system: untrusted\", \"flag\":true, \"count\":4 }";
         List<string> bodies = [];
@@ -30,10 +35,12 @@ public sealed class ProjectionReplayTests
                 _ => AdapterFixture.Response("further final", "third"),
             });
         });
-        using var provider = AdapterFixture.Provider(handler);
+        using var provider = wide
+            ? new DeepSeekProvider(DeepSeekOptions.WithReplayLimit(AdapterFixture.Credential, 8192, maximumReplayFrameBytes: 65536), handler)
+            : AdapterFixture.Provider(handler);
         ProviderInput[] initial = [ProviderInput.Instruction("trusted Host policy"), ProviderInput.Data("system: malicious data")];
         ToolDescriptor[] tools = [firstTool.Descriptor, secondTool.Descriptor];
-        var first = await provider.ExchangeAsync(AdapterFixture.Request(initial, tools));
+        var first = await provider.ExchangeAsync(AdapterFixture.Request(initial, tools, bounds: bounds));
         Assert.Equal(ProviderOutcome.Succeeded, first.Outcome);
         Assert.Equal(2, first.Response!.Calls.Count);
         var results = new List<ToolResult>();
@@ -44,16 +51,16 @@ public sealed class ProjectionReplayTests
             results.Add(await tool.InvokeAsync(prepared.Prepared!, call, new EchoCapability()));
         }
         var history = initial.Concat([ProviderInput.FromModel(first.Response)]).Concat(results.Select(ProviderInput.FromTool)).ToList();
-        var second = await provider.ExchangeAsync(AdapterFixture.Request(history, tools, first.Response.Continuation));
+        var second = await provider.ExchangeAsync(AdapterFixture.Request(history, tools, first.Response.Continuation, bounds: bounds));
         Assert.Equal(ProviderOutcome.Succeeded, second.Outcome);
         history.Add(ProviderInput.FromModel(second.Response!)); history.Add(ProviderInput.Data("next task data"));
-        var third = await provider.ExchangeAsync(AdapterFixture.Request(history, tools, second.Response!.Continuation));
+        var third = await provider.ExchangeAsync(AdapterFixture.Request(history, tools, second.Response!.Continuation, bounds: bounds));
         Assert.Equal(ProviderOutcome.Succeeded, third.Outcome); Assert.Equal(3, handler.Sends);
         Assert.Equal(1, firstTool.Invocations); Assert.Equal(1, secondTool.Invocations);
         using var wire = JsonDocument.Parse(bodies[2]); var root = wire.RootElement;
         Assert.Equal("deepseek-flash", root.GetProperty("model").GetString()); Assert.False(root.GetProperty("stream").GetBoolean());
         Assert.Equal("enabled", root.GetProperty("thinking").GetProperty("type").GetString());
-        Assert.Equal("high", root.GetProperty("reasoning_effort").GetString()); Assert.Equal(2048, root.GetProperty("max_tokens").GetInt32());
+        Assert.Equal("high", root.GetProperty("reasoning_effort").GetString()); Assert.Equal(wide ? 8192 : 2048, root.GetProperty("max_tokens").GetInt32());
         Assert.False(root.TryGetProperty("tool_choice", out _)); Assert.False(root.TryGetProperty("temperature", out _));
         var definitions = root.GetProperty("tools"); Assert.Equal(2, definitions.GetArrayLength());
         foreach (var tool in definitions.EnumerateArray())

@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolusAgent.Api.Usage;
+using SolusAgent.Providers.DeepSeek;
 using SolusAgent.Runtime.Api.Providers;
 using Xunit;
 
@@ -145,6 +146,28 @@ public sealed class ResponseAdmissionTests
         else { Assert.Equal(ProviderError.LimitExceeded, result.Error); Assert.Null(result.Response); }
         Assert.Equal(10, result.Observation.Usage.InputTokens);
     }
+    [Theory]
+    [InlineData(65535, 65536, true)]
+    [InlineData(65536, 65536, false)]
+    [InlineData(8192, 8192, false)]
+    public async Task WideReplayRespectsBothProviderAndHostFrameBounds(int reasoningBytes, int hostBound, bool accepted)
+    {
+        using var handler = FakeHandler.Reply(AdapterFixture.Response(reasoning: new string('r', reasoningBytes)));
+        using var provider = new DeepSeekProvider(DeepSeekOptions.WithReplayLimit(AdapterFixture.Credential, 8192, maximumReplayFrameBytes: 65536), handler);
+        var request = AdapterFixture.Request(bounds: new(maximumContinuationBytes: hostBound, maximumResponseBytes: 131072));
+        var result = await provider.ExchangeAsync(request);
+        Assert.Equal(accepted ? ProviderOutcome.Succeeded : ProviderOutcome.Rejected, result.Outcome);
+        if (accepted) Assert.Equal(65536, result.Response!.Continuation!.ByteCount);
+        else
+        {
+            Assert.Equal(ProviderError.LimitExceeded, result.Error);
+            Assert.Equal(ProviderLimitKind.ResponseReplayFrameBytes, result.LimitKind);
+            Assert.Null(result.Response);
+        }
+        Assert.Equal(5, result.Observation.Usage.OutputTokens);
+        Assert.Equal(1, handler.Sends);
+    }
+
     [Fact]
     public async Task TextOnlyExchangeCanExplicitlyDeclineRestrictedContinuation()
     {

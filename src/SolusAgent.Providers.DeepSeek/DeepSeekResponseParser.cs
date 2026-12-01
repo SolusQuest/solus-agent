@@ -8,7 +8,7 @@ namespace SolusAgent.Providers.DeepSeek;
 internal static class DeepSeekResponseParser
 {
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
-    internal static ProviderResponse Parse(byte[] bytes, HttpResponseMessage http, ProviderRequest request, ProviderObservation observation)
+    internal static ProviderResponse Parse(byte[] bytes, HttpResponseMessage http, ProviderRequest request, ProviderObservation observation, int maximumReplayFrameBytes)
     {
         var rejection = ProviderResponseRejectionKind.BodySyntax;
         try
@@ -63,7 +63,7 @@ internal static class DeepSeekResponseParser
             var message = choice.GetProperty("message"); Shape(message, "role", "content", "reasoning_content", "tool_calls");
             Require(Text(message.GetProperty("role")) == "assistant");
             var content = message.GetProperty("content");
-            string? text = content.ValueKind == JsonValueKind.Null ? null : Text(content);
+            string? text = content.ValueKind == JsonValueKind.Null ? null : Text(content, request.Bounds.MaximumTextBytes);
             rejection = ProviderResponseRejectionKind.ToolCall;
             List<ToolCall> calls = [];
             if (message.TryGetProperty("tool_calls", out var toolCalls) && toolCalls.ValueKind != JsonValueKind.Null)
@@ -92,8 +92,8 @@ internal static class DeepSeekResponseParser
             if (request.Tools.Count != 0) Require(hasReasoning, ProviderError.ContinuationMismatch);
             if (hasReasoning)
             {
-                var reasoningText = Text(reasoning, DeepSeekReplay.MaximumFrameBytes, ProviderLimitKind.ReasoningFrameBytes);
-                if (request.RequiredCapabilities.HasFlag(ProviderCapabilities.Continuation)) continuation = DeepSeekReplay.Encode(request, reasoningText);
+                var reasoningText = Text(reasoning, maximumReplayFrameBytes, ProviderLimitKind.ReasoningFrameBytes);
+                if (request.RequiredCapabilities.HasFlag(ProviderCapabilities.Continuation)) continuation = DeepSeekReplay.Encode(request, reasoningText, maximumReplayFrameBytes);
             }
             rejection = ProviderResponseRejectionKind.ResponseAdmission;
             return new(request.Scope, request.Attempt, finish == "stop" ? ProviderFinish.Final : ProviderFinish.ToolCalls, text, calls, continuation);

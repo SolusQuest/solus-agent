@@ -69,7 +69,7 @@ public sealed partial class DeepSeekProvider : ModelProvider, IProviderContextPe
             catch (OperationCanceledException) { throw; }
             catch (Exception exception) when (response.StatusCode != HttpStatusCode.OK && exception is not (OutOfMemoryException or StackOverflowException))
             { throw new ProviderFailureException(); }
-            var candidate = DeepSeekResponseParser.Parse(bytes, response, request, observation);
+            var candidate = DeepSeekResponseParser.Parse(bytes, response, request, observation, options.MaximumReplayFrameBytes);
             // Usage has already been captured if the complete body could be validated.
             linked.Token.ThrowIfCancellationRequested();
             return candidate;
