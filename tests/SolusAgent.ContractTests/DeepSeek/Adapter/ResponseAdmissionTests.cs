@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using SolusAgent.Api.Usage;
 using SolusAgent.Runtime.Api.Providers;
@@ -24,6 +25,18 @@ public sealed class ResponseAdmissionTests
         Assert.Equal(ProviderOutcome.Rejected, result.Outcome); Assert.Equal(ProviderError.InvalidResponse, result.Error);
         Assert.Null(result.Response); Assert.Equal(10, result.Observation.Usage.InputTokens); Assert.Equal(5, result.Observation.Usage.OutputTokens);
         Assert.Equal(DispatchExposure.Dispatched, result.Observation.Exposure); Assert.Equal(1, handler.Sends);
+        var expected = finish switch
+        {
+            "length" => ProviderResponseRejectionKind.FinishLength,
+            "content_filter" => ProviderResponseRejectionKind.FinishContentFilter,
+            "insufficient_system_resource" => ProviderResponseRejectionKind.FinishInsufficientSystemResource,
+            "aborted" => ProviderResponseRejectionKind.FinishAborted,
+            _ => ProviderResponseRejectionKind.FinishUnsupported,
+        };
+        Assert.Equal(expected, result.ResponseRejectionKind);
+        var diagnostic = JsonSerializer.Serialize(result.Diagnostic);
+        Assert.DoesNotContain("valid looking candidate", diagnostic);
+        Assert.Equal(expected, JsonSerializer.Deserialize<ProviderDiagnostic>(diagnostic)!.ResponseRejectionKind);
     }
     [Theory]
     [InlineData("deepseek-v4-flash")]
@@ -37,6 +50,7 @@ public sealed class ResponseAdmissionTests
         using var handler = FakeHandler.Reply(AdapterFixture.Response(model: model)); using var provider = AdapterFixture.Provider(handler);
         var result = await provider.ExchangeAsync(AdapterFixture.Request()); Assert.Equal(ProviderError.InvalidResponse, result.Error);
         Assert.Null(result.Response); Assert.Equal(UsageCompleteness.Complete, result.Observation.Usage.Completeness);
+        Assert.Equal(ProviderResponseRejectionKind.ModelIdentity, result.ResponseRejectionKind);
     }
     public static IEnumerable<object[]> InvalidShapes()
     {

@@ -117,7 +117,8 @@ public sealed partial class DeepSeekProvider : ModelProvider, IProviderContextPe
             if (count > cap - output.Length) throw new ProviderContractException(ProviderError.LimitExceeded, ProviderLimitKind.ResponseStreamBodyBytes);
             output.Write(buffer, 0, count);
         }
-        if (content.Headers.ContentLength is long expected && output.Length != expected) throw new ProviderContractException(ProviderError.InvalidResponse);
+        if (content.Headers.ContentLength is long expected && output.Length != expected)
+            throw new ProviderContractException(ProviderResponseRejectionKind.BodyLength);
         return output.ToArray();
     }
     /// <summary>Closes owned resources; disposal does not assert remote stop or rollback of in-flight work.</summary>

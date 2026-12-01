@@ -22,6 +22,7 @@ internal static class ProviderAttemptOperation
         ProviderOutcome? outcome = null;
         ProviderError? error = null;
         var limitKind = ProviderLimitKind.Unknown;
+        var responseRejectionKind = ProviderResponseRejectionKind.Unknown;
         ProviderExchangeResult? result = null;
         ProviderResponse? accepted = null;
         UsageAttemptObservation observation = request.Observation.Snapshot();
@@ -86,6 +87,7 @@ internal static class ProviderAttemptOperation
                     // Once the local cut wins, only the already sealed channel is eligible instead.
                     observation = result.Observation;
                     limitKind = result.LimitKind;
+                    responseRejectionKind = result.ResponseRejectionKind;
                 }
             }
         }
@@ -108,12 +110,20 @@ internal static class ProviderAttemptOperation
                 else stop = cut.Check();
             }
             catch (ProviderContractException exception)
-            { outcome = ProviderOutcome.Rejected; error = exception.Error; limitKind = exception.LimitKind; }
+            {
+                outcome = ProviderOutcome.Rejected;
+                error = exception.Error;
+                limitKind = exception.LimitKind;
+                responseRejectionKind = exception.Error == ProviderError.InvalidResponse &&
+                    exception.ResponseRejectionKind == ProviderResponseRejectionKind.Unknown
+                    ? ProviderResponseRejectionKind.ResponseAdmission : exception.ResponseRejectionKind;
+            }
         }
 
         // Outcome/error describe this request's normalized exchange, including invalid interface returns or actual faults.
         // A still-pending operation has neither, and is represented only with its explicit local cut.
-        var settlement = new RuntimeSettlement(exposure, observation, stop, invoked, outcome, error, state.Accounting(), limitKind);
+        var settlement = new RuntimeSettlement(exposure, observation, stop, invoked, outcome, error, state.Accounting(),
+            limitKind, responseRejectionKind);
         var settlementStop = RuntimeStop.None;
         if (configuration.Hooks is { } closure && (enteredExposure || invoked))
             settlementStop = await DeliverSettlementAsync(state, closure, settlement).ConfigureAwait(false);

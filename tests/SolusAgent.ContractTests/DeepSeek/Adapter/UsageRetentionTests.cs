@@ -69,6 +69,7 @@ public sealed class UsageRetentionTests
         var result = await provider.ExchangeAsync(AdapterFixture.Request()); Assert.Equal(ProviderError.InvalidResponse, result.Error);
         Assert.Null(result.Response); Assert.Equal(input, result.Observation.Usage.InputTokens); Assert.Equal(output, result.Observation.Usage.OutputTokens);
         Assert.Empty(result.Observation.Usage.ProviderCounters);
+        Assert.Equal(ProviderResponseRejectionKind.Usage, result.ResponseRejectionKind);
     }
     [Fact]
     public async Task DuplicateUsageEnvelopeIsUnavailableButDuplicatePayloadRetainsUniqueUsage()
